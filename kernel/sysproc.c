@@ -56,7 +56,7 @@ sys_sbrk(void)
     // size but don't allocate memory. If the processes uses the
     // memory, vmfault() will allocate it.
     if (addr + n < addr)
-      return -1;
+      return -1;   
     if (addr + n > TRAPFRAME)
       return -1;
     myproc()->sz += n;
@@ -109,4 +109,22 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+uint64
+sys_settickets(void)
+{
+  int n;
+  struct proc *p = myproc();
+
+  argint(0, &n);
+
+  if(n <= 0)
+    return -1;
+
+  acquire(&p->lock);
+  p->tickets = n;
+  release(&p->lock);
+
+  return 0;
 }

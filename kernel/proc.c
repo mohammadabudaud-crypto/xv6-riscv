@@ -124,7 +124,8 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
-
+  p->tickets = 10;
+  p->rounds = 0;
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
     freeproc(p);
@@ -253,6 +254,7 @@ growproc(int n)
   return 0;
 }
 
+
 // Create a new process, copying the parent.
 // Sets up child kernel stack to return as if from fork() system call.
 int
@@ -275,6 +277,8 @@ kfork(void)
   }
   np->sz = p->sz;
 
+  np->tickets = p->tickets;
+  np->rounds = 0;
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
 
@@ -429,46 +433,71 @@ void
 scheduler(void)
 {
   struct proc *p;
+  struct proc *winner;
   struct cpu *c = mycpu();
+  int total_tickets;
+  int winning_ticket;
+  int count;
 
   c->proc = 0;
+
   for (;;) {
-    // The most recent process to run may have had interrupts
-    // turned off; enable them to avoid a deadlock if all
-    // processes are waiting. Then turn them back off
-    // to avoid a possible race between an interrupt
-    // and wfi.
     intr_on();
     intr_off();
 
-    int found = 0;
+    total_tickets = 0;
+
+    // Calculate total tickets of RUNNABLE processes.
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
-        swtch(&c->context, &p->context);
-
-        // Don't re-enable interrupts on release.
-        mycpu()->intena = 0;
-
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
-      }
+      if (p->state == RUNNABLE)
+        total_tickets += p->tickets;
       release(&p->lock);
     }
-    if (found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
+
+    if (total_tickets == 0) {
       asm volatile("wfi");
+      continue;
+    }
+
+    // Generate the winning ticket.
+    winning_ticket = rand() % total_tickets;
+
+    winner = 0;
+    count = 0;
+
+    // Find the process that owns the winning ticket.
+    for (p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+
+      if (p->state == RUNNABLE) {
+        count += p->tickets;
+
+        if (winner == 0 && winning_ticket < count) {
+          winner = p;
+        }
+      }
+
+      if (winner != p)
+        release(&p->lock);
+      else
+        break;
+    }
+
+    if (winner != 0) {
+      winner->state = RUNNING;
+      winner->rounds++;
+      c->proc = winner;
+
+      swtch(&c->context, &winner->context);
+
+      mycpu()->intena = 0;
+      c->proc = 0;
+
+      release(&winner->lock);
     }
   }
 }
-
 // Switch to scheduler.  Must hold only p->lock
 // and have changed proc->state. Saves and restores
 // intena because intena is a property of this
@@ -695,7 +724,8 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
-    printk("%d %s %s", p->pid, state, p->name);
+    printk("%d %s %s tickets=%d rounds=%d",
+       p->pid, state, p->name, p->tickets, p->rounds);
     printk("\n");
   }
 }
